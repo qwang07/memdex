@@ -447,7 +447,7 @@ export function runSessionStartHook({
 /**
  * Execute Stop hook and return the response object `{}` (never throws).
  * Antigravity, Claude Code, and Codex import the finished session incrementally;
- * Gemini CLI and plain hosts stay a quiet no-op (use `memdex sync` / `memdex ingest`).
+ * Gemini CLI and plain hosts stay a quiet no-op (use `memdex sync`).
  */
 export function runStopHookAdapter({
   host = DEFAULT_HOOK_HOST,

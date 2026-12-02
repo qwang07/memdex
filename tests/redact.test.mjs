@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { initDb, SCHEMA_VERSION, searchMessages } from "../scripts/harness.mjs";
+import { initDb, SCHEMA_VERSION, searchMessages, upsertConversationRecord } from "../scripts/harness.mjs";
 import { isPrivateConversation, PRIVATE_MARKER, redactSecrets } from "../src/redact.mjs";
-
-const CLI = fileURLToPath(new URL("../bin/memdex.mjs", import.meta.url));
 
 // Fake credentials are assembled at runtime so secret scanners do not flag this file.
 const FAKE = {
@@ -94,13 +90,14 @@ function isolatedEnv(t) {
 
 function ingest(env, id, contents) {
   const messages = contents.map((content, index) => ({
-    role: index % 2 === 0 ? "user" : "assistant", content, timestamp: new Date(Date.UTC(2026, 10, 25, 0, 0, index)).toISOString(),
+    role: index % 2 === 0 ? "USER" : "AI", content, stepIndex: index, timestamp: new Date(Date.UTC(2026, 10, 25, 0, 0, index)).toISOString(),
   }));
-  const result = spawnSync(process.execPath, [CLI, "ingest", "--source", "retinue"], {
-    encoding: "utf8", env, input: JSON.stringify({ id, messages }),
-  });
-  assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
+  const db = initDb(env.MEMDEX_DB);
+  try {
+    return { status: upsertConversationRecord(db, { id: "claude-code:" + id, source: "claude-code", messages }) };
+  } finally {
+    db.close();
+  }
 }
 
 test("stores redacted text and drops a conversation once it is marked private", (t) => {
@@ -112,17 +109,15 @@ test("stores redacted text and drops a conversation once it is marked private", 
   const db = initDb(dbPath, { autoMigrate: false });
   try {
     const rows = db.prepare("SELECT conversation_id, content FROM messages ORDER BY id").all();
-    assert.deepEqual(rows.map(({ conversation_id }) => conversation_id), ["retinue:leaky", "retinue:leaky"]);
+    assert.deepEqual(rows.map(({ conversation_id }) => conversation_id), ["claude-code:leaky", "claude-code:leaky"]);
     assert.equal(rows[0].content, "deploy with [REDACTED:github_token]");
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE id = 'retinue:secret'").get().n, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE id = 'claude-code:secret'").get().n, 0);
     assert.equal(searchMessages(db, FAKE.github).length, 0);
     assert.equal(searchMessages(db, "private draft").length, 0);
     assert.equal(searchMessages(db, "REDACTED").length, 1);
   } finally {
     db.close();
   }
-  // Re-ingesting the same redacted snapshot is recognised as unchanged.
-  assert.equal(ingest(env, "leaky", [`deploy with ${FAKE.github}`, "done"]).status, "skipped");
 });
 
 test("upgrading a v4 database redacts stored messages and removes private conversations", (t) => {

@@ -442,32 +442,6 @@ export function parseTranscriptFile(logFile, workspaceHint = null) {
   };
 }
 
-function isNewerOrIdenticalSnapshot(db, id, source, workspace, lastUpdated, messages, effectiveSubsession) {
-  const current = db.prepare(
-    "SELECT workspace, last_updated, message_count, COALESCE(is_subsession, 0) AS is_subsession FROM conversations WHERE id = ? AND source = ?"
-  ).get(id, source);
-  if (!current) return false;
-  const currentTime = Date.parse(current.last_updated);
-  const incomingTime = Date.parse(lastUpdated);
-  if (currentTime > incomingTime) return true;
-  if (
-    currentTime !== incomingTime ||
-    current.workspace !== workspace ||
-    current.message_count !== messages.length ||
-    Number(current.is_subsession || 0) !== effectiveSubsession
-  ) {
-    return false;
-  }
-
-  const stored = db.prepare(
-    "SELECT role, content, timestamp FROM messages WHERE conversation_id = ? ORDER BY step_index, id"
-  ).all(id);
-  return stored.length === messages.length && stored.every((message, index) => {
-    const incoming = messages[index];
-    return message.role === incoming.role && message.content === incoming.content && message.timestamp === incoming.timestamp;
-  });
-}
-
 /**
  * Host-agnostic normalized conversation upsert (preserves dreamed_at & dreamed_msg_count).
  * Every L3 write passes through here: secrets are redacted, and a conversation marked private is removed.
@@ -485,7 +459,7 @@ export function upsertConversationRecord(
     isSubsession = false,
     messages: rawMessages = [],
   },
-  { updateEmpty = false, compareSnapshot = false } = {}
+  { updateEmpty = false } = {}
 ) {
   if (!id || !Array.isArray(rawMessages) || (!updateEmpty && rawMessages.length === 0)) return "empty";
   if (isPrivateConversation(rawMessages)) {
@@ -538,10 +512,6 @@ export function upsertConversationRecord(
     ).get(id, cleanSource)) {
       db.exec("COMMIT");
       return "empty";
-    }
-    if (compareSnapshot && isNewerOrIdenticalSnapshot(db, id, cleanSource, canonicalWs, effectiveUpdated, messages, effectiveSubsession)) {
-      db.exec("COMMIT");
-      return "skipped";
     }
 
     upsertConv.run(

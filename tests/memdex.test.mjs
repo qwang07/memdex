@@ -820,7 +820,7 @@ describe("memdex", () => {
       PRAGMA user_version = 5;
     `);
     const insConv = seeded.prepare(
-      "INSERT INTO conversations (id, source, workspace, workspace_slug, last_updated, message_count, dreamed_at, dreamed_msg_count) VALUES (?, 'claude_archive', '/Users/dev/projects/retinue', 'retinue-12345678', ?, 1, ?, ?)"
+      "INSERT INTO conversations (id, source, workspace, workspace_slug, last_updated, message_count, dreamed_at, dreamed_msg_count) VALUES (?, 'claude_archive', '/Users/dev/projects/aurora', 'aurora-12345678', ?, 1, ?, ?)"
     );
     const insMsg = seeded.prepare(
       "INSERT INTO messages (conversation_id, step_index, role, content, timestamp) VALUES (?, 0, 'USER', ?, ?)"
@@ -828,7 +828,7 @@ describe("memdex", () => {
     insConv.run("v5-main", "2026-11-15T10:00:00Z", "2026-11-16T00:00:00Z", 1);
     insMsg.run("v5-main", "梳理一下下一个目标", "2026-11-15T10:00:00Z");
     insConv.run("v5-bg", "2026-11-15T11:00:00Z", "", 0);
-    insMsg.run("v5-bg", "Background (from the session that started this one): 项目 retinue", "2026-11-15T11:00:00Z");
+    insMsg.run("v5-bg", "Background (from the session that started this one): 项目 aurora", "2026-11-15T11:00:00Z");
     insConv.run("v5-task", "2026-11-15T12:00:00Z", "", 0);
     insMsg.run("v5-task", "Task (from the session that started this one): 检查测试", "2026-11-15T12:00:00Z");
     seeded.close();
@@ -838,7 +838,7 @@ describe("memdex", () => {
       assert.equal(upgraded.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
       upsertMemory(upgraded, {
         scope: "project",
-        workspace: "/Users/dev/projects/retinue",
+        workspace: "/Users/dev/projects/aurora",
         type: "project",
         slug: "keep-note",
         name: "Keep",

@@ -321,17 +321,17 @@ describe("memdex L2 notes & MEMORY.md engine", () => {
   });
 
   it("serves L2 CRUD, MEMORY.md disclosure, staleness warnings, and L2-first hybrid search over MCP stdio", async () => {
-    const ws = "/Users/dev/projects/retinue";
+    const ws = "/Users/dev/projects/aurora";
     upsertConversationRecord(db, {
-      id: "conv-retinue-1",
-      source: "retinue",
+      id: "conv-aurora-1",
+      source: "claude-code",
       workspace: ws,
       lastUpdated: "2026-11-21T08:00:00Z",
       messages: [
         {
           stepIndex: 0,
           role: "USER",
-          content: "Retinue 打算通过标准 Hook 接入 memdex 全局记忆",
+          content: "Aurora 打算通过标准 Hook 接入 memdex 全局记忆",
           timestamp: "2026-11-21T08:00:00Z",
         },
       ],
@@ -428,20 +428,20 @@ describe("memdex L2 notes & MEMORY.md engine", () => {
         scope: "project",
         workspace: ws,
         type: "project",
-        slug: "retinue-hook-contract",
-        name: "Retinue Hook 接入契约",
-        description: "通过 memdex hook session-start --host plain 与 memdex ingest 接入",
-        content: "Retinue 计划使用标准 JSON Hook 接入 memdex。",
-        sources: ["conv-retinue-1"],
+        slug: "aurora-hook-contract",
+        name: "Aurora Hook 接入契约",
+        description: "通过 memdex hook session-start --host plain 接入",
+        content: "Aurora 计划使用标准 JSON Hook 接入 memdex。",
+        sources: ["conv-aurora-1"],
         updated: "2026-09-15T10:00:00Z",
       });
-      const projNoteId = `projects/${workspaceToSlug(ws)}/retinue-hook-contract`;
+      const projNoteId = `projects/${workspaceToSlug(ws)}/aurora-hook-contract`;
       assert.ok(upProj.content[0].text.includes(projNoteId));
 
       // 3. get_memory_index: global-only vs global+project
       const idxGlobal = await callTool(5, "get_memory_index", {});
       assert.ok(idxGlobal.content[0].text.includes("global/js-preference"));
-      assert.ok(!idxGlobal.content[0].text.includes("retinue-hook-contract"));
+      assert.ok(!idxGlobal.content[0].text.includes("aurora-hook-contract"));
 
       const idxProject = await callTool(6, "get_memory_index", { workspace: ws });
       assert.ok(idxProject.content[0].text.includes("global/js-preference"));
@@ -450,12 +450,12 @@ describe("memdex L2 notes & MEMORY.md engine", () => {
       // 4. read_memory returns full body, provenance, and [Stale Warning] on old note
       const readRes = await callTool(7, "read_memory", { id: projNoteId });
       const readText = readRes.content[0].text;
-      assert.ok(readText.includes("Retinue 计划使用标准 JSON Hook"));
-      assert.ok(readText.includes("conv-retinue-1"));
+      assert.ok(readText.includes("Aurora 计划使用标准 JSON Hook"));
+      assert.ok(readText.includes("conv-aurora-1"));
       assert.ok(readText.includes("[Stale Warning]"));
 
       // 5. L2-first hybrid search_past_memory returns L2 section BEFORE L3 section
-      const searchRes = await callTool(8, "search_past_memory", { query: "Retinue" });
+      const searchRes = await callTool(8, "search_past_memory", { query: "Aurora" });
       const searchText = searchRes.content[0].text;
       const l2Pos = searchText.indexOf("## Distilled Notes (L2)");
       const l3Pos = searchText.indexOf("## Conversation Matches (L3)");
@@ -472,7 +472,7 @@ describe("memdex L2 notes & MEMORY.md engine", () => {
       assert.ok(readAfterDel.content[0].text.includes("not found"));
 
       const searchAfterDel = await callTool(11, "search_past_memory", {
-        query: "Retinue",
+        query: "Aurora",
         layer: "notes",
       });
       assert.ok(searchAfterDel.content[0].text.includes("No past memory found"));
