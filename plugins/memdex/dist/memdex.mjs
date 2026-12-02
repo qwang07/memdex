@@ -2351,25 +2351,6 @@ function parseTranscriptFile(logFile, workspaceHint = null) {
     messages
   };
 }
-function isNewerOrIdenticalSnapshot(db, id, source, workspace, lastUpdated, messages, effectiveSubsession) {
-  const current = db.prepare(
-    "SELECT workspace, last_updated, message_count, COALESCE(is_subsession, 0) AS is_subsession FROM conversations WHERE id = ? AND source = ?"
-  ).get(id, source);
-  if (!current) return false;
-  const currentTime = Date.parse(current.last_updated);
-  const incomingTime = Date.parse(lastUpdated);
-  if (currentTime > incomingTime) return true;
-  if (currentTime !== incomingTime || current.workspace !== workspace || current.message_count !== messages.length || Number(current.is_subsession || 0) !== effectiveSubsession) {
-    return false;
-  }
-  const stored = db.prepare(
-    "SELECT role, content, timestamp FROM messages WHERE conversation_id = ? ORDER BY step_index, id"
-  ).all(id);
-  return stored.length === messages.length && stored.every((message, index) => {
-    const incoming = messages[index];
-    return message.role === incoming.role && message.content === incoming.content && message.timestamp === incoming.timestamp;
-  });
-}
 function upsertConversationRecord(db, {
   id,
   source = DEFAULT_SOURCE,
@@ -2380,7 +2361,7 @@ function upsertConversationRecord(db, {
   fileSize = 0,
   isSubsession = false,
   messages: rawMessages = []
-}, { updateEmpty = false, compareSnapshot = false } = {}) {
+}, { updateEmpty = false } = {}) {
   if (!id || !Array.isArray(rawMessages) || !updateEmpty && rawMessages.length === 0) return "empty";
   if (isPrivateConversation(rawMessages)) {
     db.exec("BEGIN IMMEDIATE");
@@ -2428,10 +2409,6 @@ function upsertConversationRecord(db, {
     ).get(id, cleanSource)) {
       db.exec("COMMIT");
       return "empty";
-    }
-    if (compareSnapshot && isNewerOrIdenticalSnapshot(db, id, cleanSource, canonicalWs, effectiveUpdated, messages, effectiveSubsession)) {
-      db.exec("COMMIT");
-      return "skipped";
     }
     upsertConv.run(
       id,
@@ -25616,7 +25593,7 @@ __export(mcp_exports, {
 function createMcpServer() {
   const server = new McpServer({
     name: "memdex",
-    version: "0.2.3"
+    version: "0.3.0"
   });
   server.tool(
     "get_memory_index",
@@ -25759,7 +25736,7 @@ ${idxInfo}` }] };
     {
       query: external_exports.string().min(1).describe("Keywords or phrase to search for (Chinese or English)."),
       project: external_exports.string().optional().default("").describe("Exact workspace path, full project slug, or unique project directory name."),
-      source: external_exports.string().optional().default("").describe("Optional host source filter for L3 conversations (e.g. antigravity, codex, claude-code, gemini-cli, retinue)."),
+      source: external_exports.string().optional().default("").describe("Optional host source filter for L3 conversations (e.g. antigravity, codex, claude-code, gemini-cli)."),
       layer: external_exports.enum(["all", "notes", "conversations"]).optional().default("all").describe("Memory layer to search: 'all' (L2 first then L3, default), 'notes' (L2 only), or 'conversations' (L3 only)."),
       exclude_conversation_id: external_exports.string().optional().default("").describe("Current conversation ID to exclude from L3 search results. Pass whenever the active session ID is known to avoid self-matching recent replies."),
       demote_recent_minutes: external_exports.number().int().min(0).max(1440).optional().describe("Soft-demote L3 conversations updated within this many minutes behind older matches when exclude_conversation_id is omitted (default 10; set 0 to rank recent sessions equally, e.g. when querying another active window)."),
@@ -26067,43 +26044,6 @@ import fs8 from "node:fs";
 import path11 from "node:path";
 import process9 from "node:process";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-
-// src/ingest.mjs
-init_harness();
-init_records();
-var SOURCE = "retinue";
-var SESSION_ID2 = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
-function ingestConversation(input, { dbPath } = {}) {
-  if (typeof input?.id !== "string" || !SESSION_ID2.test(input.id)) {
-    throw new TypeError("Expected a Retinue session id of 1\u2013128 letters, digits, dots, underscores, or hyphens.");
-  }
-  const workspace = absoluteWorkspace(input.workspace);
-  if (input.workspace !== void 0 && !workspace) {
-    throw new TypeError("Expected an absolute workspace path or an omitted workspace.");
-  }
-  if (!Array.isArray(input.messages) || input.messages.length === 0) {
-    throw new TypeError("Expected a non-empty messages array.");
-  }
-  const messages = Array.from(input.messages, (message, index) => {
-    const role = message?.role;
-    if (role !== "user" && role !== "assistant") {
-      throw new TypeError("Message " + (index + 1) + " must have role user or assistant.");
-    }
-    if (typeof message.content !== "string" || !message.content.trim() || typeof message.timestamp !== "string" || !Number.isFinite(Date.parse(message.timestamp))) {
-      throw new TypeError("Message " + (index + 1) + " must have non-empty content and a valid timestamp.");
-    }
-    return { role: role === "user" ? "USER" : "AI", content: message.content, timestamp: message.timestamp };
-  });
-  const isSubsession = input.is_subsession === true || input.isSubsession === true;
-  const record2 = toConversation({}, SOURCE, input.id, workspace, messages, { isSubsession });
-  const db = initDb(dbPath);
-  try {
-    const status = upsertConversationRecord(db, record2, { compareSnapshot: true });
-    return { id: record2.id, source: SOURCE, status };
-  } finally {
-    db.close();
-  }
-}
 
 // src/hooks.mjs
 init_db();
@@ -26468,7 +26408,6 @@ var __dirname2 = path11.dirname(__filename3);
 var USAGE = `Usage:
   memdex mcp
   memdex sync [--force]
-  memdex ingest --source retinue
   memdex hook session-start [--host antigravity|claude|codex|gemini|plain] [--workspace <path>]
   memdex hook stop [--host antigravity|claude|codex]
   memdex search <query> [--project <p>] [--source <s>] [--layer all|notes|conversations] [--limit <n>]
@@ -26581,27 +26520,6 @@ function handleSyncCommand(flags) {
     db.close();
   }
 }
-function handleIngestCommand(rest, flags) {
-  if (flags.source !== "retinue" || rest.length > 0) {
-    process9.stderr.write("Usage: memdex ingest --source retinue < snapshot.json\n");
-    return 1;
-  }
-  let input;
-  try {
-    input = JSON.parse(fs8.readFileSync(0, "utf8"));
-  } catch {
-    process9.stderr.write("Error: Expected one JSON conversation snapshot on stdin.\n");
-    return 1;
-  }
-  try {
-    const result = ingestConversation(input);
-    process9.stdout.write(JSON.stringify(result) + "\n");
-    return 0;
-  } catch (error2) {
-    process9.stderr.write("Error: " + error2.message + "\n");
-    return 1;
-  }
-}
 function handleSearchCommand(rest, flags) {
   const query = rest.join(" ").trim();
   if (!query) {
@@ -26693,9 +26611,6 @@ async function runCli(argv = process9.argv.slice(2)) {
   }
   if (command === "sync" || command === "update") {
     return handleSyncCommand(flags);
-  }
-  if (command === "ingest") {
-    return handleIngestCommand(rest, flags);
   }
   if (command === "search") {
     return handleSearchCommand(rest, flags);

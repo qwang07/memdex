@@ -30,4 +30,4 @@ Run `npm test`. Run `node tests/acceptance/codex-l3.mjs` against the candidate c
 
 Check the parser against a separately generated local Codex CLI 0.170.0 rollout before accepting the candidate. Keep that rollout local. It contains account and host fields outside the collector input contract. Copy only independently authored synthetic data into the repository.
 
-Defer Claude Code, Gemini CLI, Retinue, compressed rollouts and native Codex state database support.
+Defer Claude Code, Gemini CLI, compressed rollouts and native Codex state database support.
