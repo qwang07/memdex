@@ -27,7 +27,7 @@ import {
 export function createMcpServer() {
   const server = new McpServer({
     name: "memdex",
-    version: "0.2.3",
+    version: "0.3.0",
   });
 
   server.tool(
