@@ -8,7 +8,6 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ingestConversation, initDb, listConversations } from "memdex";
 import { workspaceToSlug } from "../src/paths.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/memdex.mjs", import.meta.url));
@@ -256,49 +255,6 @@ test("syncs Gemini JSONL replay and legacy JSON with independent workspaces", (t
   assert.equal(JSON.parse(cli(["sync", "--force"], env)).updated, 2);
 });
 
-test("ingests Retinue snapshots through stdin and the public package API", (t) => {
-  const { dir, dbPath, env } = isolatedStore(t);
-  const workspace = dir("retinue-ledger");
-  const fixture = loadFixture("hosts/retinue.json", workspace);
-  const snapshot = JSON.parse(fixture);
-  const invalid = spawnSync(process.execPath, [CLI, "ingest", "--source", "retinue"], {
-    env, encoding: "utf8", input: "SYNTHETIC-INVALID-JSON",
-  });
-  assert.equal(invalid.status, 1);
-  assert.doesNotMatch(invalid.stderr, /SYNTHETIC-INVALID-JSON/);
-  assert.equal(fs.existsSync(dbPath), false);
-  assert.throws(() => ingestConversation({ ...snapshot, workspace: "relative" }, { dbPath }), /absolute workspace/);
-  assert.throws(() => ingestConversation({
-    ...snapshot, messages: [{ role: "tool", content: "reject", timestamp: "2025-10-07T10:00:00Z" }],
-  }, { dbPath }), /role user or assistant/);
-  assert.equal(fs.existsSync(dbPath), false);
-
-  const command = ["ingest", "--source", "retinue"];
-  const id = "retinue:" + snapshot.id;
-  const result = JSON.parse(cli(command, env, fixture));
-  assert.deepEqual(result, { id, source: "retinue", status: "updated" });
-  assert.equal(JSON.parse(cli(command, env, fixture)).status, "skipped");
-
-  const db = initDb(dbPath, { autoMigrate: false });
-  try {
-    db.prepare("UPDATE conversations SET dreamed_at = ?, dreamed_msg_count = 2 WHERE id = ?").run("2025-10-07", id);
-    const newer = {
-      ...snapshot,
-      messages: [...snapshot.messages, {
-        role: "assistant", content: "Retinue updated the aurora ledger.", timestamp: "2025-10-07T11:00:00+00:00",
-      }],
-    };
-    assert.equal(ingestConversation(newer, { dbPath }).status, "updated");
-    assert.equal(ingestConversation(snapshot, { dbPath }).status, "skipped");
-    assert.equal(listConversations(db, { source: "retinue", project: "retinue-ledger" }).length, 1);
-    assert.equal(listConversations(db, { source: "claude-code", project: "retinue-ledger" }).length, 0);
-    const row = db.prepare("SELECT message_count, dreamed_at, dreamed_msg_count FROM conversations WHERE id = ?").get(id);
-    assert.deepEqual({ ...row }, { message_count: 3, dreamed_at: "2025-10-07", dreamed_msg_count: 2 });
-  } finally {
-    db.close();
-  }
-});
-
 test("shares multi-host sync, source filters, and workspaces across CLI and MCP stdio", { timeout: 20000 }, async (t) => {
   const { dir, env } = isolatedStore(t);
   const claudeDir = dir("claude", "projects", "encoded");
@@ -311,7 +267,6 @@ test("shares multi-host sync, source filters, and workspaces across CLI and MCP 
   fs.writeFileSync(path.join(claudeDir, ID + ".jsonl"), loadFixture("hosts/claude.jsonl", dir("claude-ledger")));
   fs.writeFileSync(path.join(geminiProject, ".project_root"), dir("gemini-ledger"));
   fs.writeFileSync(path.join(geminiChats, "session-modern.jsonl"), loadFixture("hosts/gemini.jsonl"));
-  cli(["ingest", "--source", "retinue"], env, loadFixture("hosts/retinue.json", dir("retinue-ledger")));
 
   env.MEMDEX_CODEX_DIRS = path.join(dir("codex"), "sessions");
   env.MEMDEX_CLAUDE_DIRS = path.join(dir("claude"), "projects");
@@ -328,7 +283,7 @@ test("shares multi-host sync, source filters, and workspaces across CLI and MCP 
     };
     const first = await call("sync_memory_now");
     assert.match(first, /Updated: 4 \| Skipped: 0/);
-    assert.match(first, /Database totals: 5 conversations, 10 messages/);
+    assert.match(first, /Database totals: 4 conversations, 8 messages/);
     assert.equal(JSON.parse(cli(["sync"], env)).skipped, 4);
     assert.match(await call("sync_memory_now", { force: true }), /Updated: 4 \| Skipped: 0/);
 
@@ -337,7 +292,6 @@ test("shares multi-host sync, source filters, and workspaces across CLI and MCP 
       ["codex", "codex-ledger", "CODEX-LIVE-DECISION"],
       ["claude-code", "claude-ledger", "CLAUDE-WINDOW"],
       ["gemini-cli", "gemini-ledger", "GEMINI-RESULT"],
-      ["retinue", "retinue-ledger", "RETINUE-RESULT"],
     ];
     for (const [source, project, marker] of expected) {
       const request = { query: "aurora ledger", source, project, layer: "conversations" };
@@ -396,8 +350,8 @@ test("Claude Code and Codex Stop hooks import only the reported session", (t) =>
   assert.deepEqual(startup, {});
 });
 
-test("classifies native Codex, Claude Code, and Retinue sub-sessions and hides them from default list", (t) => {
-  const { dir, dbPath, openDb, env } = isolatedStore(t);
+test("classifies native Codex and Claude Code sub-sessions and hides them from default list", (t) => {
+  const { dir, openDb, env } = isolatedStore(t);
   delete env.MEMDEX_CODEX_DIRS;
   delete env.MEMDEX_CLAUDE_DIRS;
 
@@ -438,14 +392,6 @@ test("classifies native Codex, Claude Code, and Retinue sub-sessions and hides t
 
   assert.equal(JSON.parse(cli(["sync"], env)).updated, 3);
 
-  const retinueSub = ingestConversation({
-    id: "ret-sub-1",
-    workspace: ws,
-    is_subsession: true,
-    messages: [{ role: "user", content: "Background retinue helper", timestamp: "2026-11-25T10:02:00Z" }],
-  }, { dbPath });
-  assert.equal(retinueSub.status, "updated");
-
   const db = openDb();
   const rows = Object.fromEntries(
     db.prepare("SELECT id, is_subsession FROM conversations").all().map((r) => [r.id, r.is_subsession])
@@ -453,17 +399,14 @@ test("classifies native Codex, Claude Code, and Retinue sub-sessions and hides t
   assert.equal(rows["codex:" + codexMainId], 0);
   assert.equal(rows["codex:" + codexSubId], 1);
   assert.equal(rows["claude-code:" + claudeSubId], 1);
-  assert.equal(rows["retinue:ret-sub-1"], 1);
 
   const defaultList = cli(["list", "--project", ws, "--limit", "10"], env);
   assert.ok(defaultList.includes("codex:" + codexMainId));
   assert.ok(!defaultList.includes("codex:" + codexSubId));
   assert.ok(!defaultList.includes("claude-code:" + claudeSubId));
-  assert.ok(!defaultList.includes("retinue:ret-sub-1"));
 
   const fullList = cli(["list", "--project", ws, "--limit", "10", "--include-subsessions"], env);
   assert.ok(fullList.includes("codex:" + codexSubId));
   assert.ok(fullList.includes("claude-code:" + claudeSubId));
-  assert.ok(fullList.includes("retinue:ret-sub-1"));
   assert.ok(fullList.includes("[subsession]"));
 });

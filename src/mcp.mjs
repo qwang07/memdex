@@ -213,7 +213,7 @@ export function createMcpServer() {
         .string()
         .optional()
         .default("")
-        .describe("Optional host source filter for L3 conversations (e.g. antigravity, codex, claude-code, gemini-cli, retinue)."),
+        .describe("Optional host source filter for L3 conversations (e.g. antigravity, codex, claude-code, gemini-cli)."),
       layer: z
         .enum(["all", "notes", "conversations"])
         .optional()

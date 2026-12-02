@@ -60,11 +60,23 @@ function cli(args, env, input) {
 
 function seed(env, id, workspace, contents) {
   const messages = contents.map((content, index) => ({
-    role: "user",
+    role: "USER",
     content,
+    stepIndex: index,
     timestamp: new Date(Date.parse(START) + index * 1000).toISOString(),
   }));
-  cli(["ingest", "--source", "retinue"], env, JSON.stringify({ id, workspace, messages }));
+  const db = initDb(env.MEMDEX_DB);
+  try {
+    upsertConversationRecord(db, {
+      id: "claude-code:" + id,
+      source: "claude-code",
+      workspace,
+      lastUpdated: messages.at(-1).timestamp,
+      messages,
+    });
+  } finally {
+    db.close();
+  }
 }
 
 function watermark(dbPath, id) {
@@ -97,7 +109,7 @@ test("runs a manual Dream with only synthetic inputs through the local CLI and M
       return result.content[0].text;
     };
 
-    const candidateOutput = await call("get_dream_candidates", { workspace, source: "retinue", limit: 10 });
+    const candidateOutput = await call("get_dream_candidates", { workspace, source: "claude-code", limit: 10 });
     const { candidates } = JSON.parse(candidateOutput);
     assert.equal(candidates.length, 5);
     assert.doesNotMatch(candidateOutput, /synthetic secret/);
@@ -115,7 +127,7 @@ test("runs a manual Dream with only synthetic inputs through the local CLI and M
     // The fixture classification deliberately selects only the new durable fact.
     const sources = candidates.filter((candidate) => candidate.messages.some((message) => message.content === DURABLE))
       .map((candidate) => candidate.conversation_id);
-    assert.deepEqual(sources, ["retinue:p0", "retinue:p1"]);
+    assert.deepEqual(sources, ["claude-code:p0", "claude-code:p1"]);
     const retentionResponse = await call("upsert_memory", {
       scope: "project", workspace, type: "project", slug: "retention", name: "Retention",
       description: "Seven-hour retention for the synthetic aurora ledger.", content: DURABLE, sources,
@@ -138,8 +150,8 @@ test("runs a manual Dream with only synthetic inputs through the local CLI and M
     const marked = JSON.parse(await call("mark_dreamed", { workspace, receipts }));
     assert.deepEqual(marked.results.map((result) => result.status), Array(5).fill("marked"));
     assert.equal(marked.results[0].pending_message_count, 1);
-    assert.equal(watermark(dbPath, "retinue:p0").dreamed_msg_count, 1);
-    assert.deepEqual(watermark(dbPath, "retinue:unrelated"), { dreamed_at: "", dreamed_msg_count: 0 });
+    assert.equal(watermark(dbPath, "claude-code:p0").dreamed_msg_count, 1);
+    assert.deepEqual(watermark(dbPath, "claude-code:unrelated"), { dreamed_at: "", dreamed_msg_count: 0 });
 
     const retry = JSON.parse(await call("mark_dreamed", { workspace, receipts: [receipts[0], receipts[0]] }));
     assert.ok(retry.results.every((result) => result.status === "already_marked"));

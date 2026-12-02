@@ -100,7 +100,7 @@ function stripTrailingSlashes(p) {
 }
 
 /**
- * Normalize a workspace path consistently across tools (Antigravity, Claude Code, Codex, Gemini, Retinue).
+ * Normalize a workspace path consistently across tools (Antigravity, Claude Code, Codex, Gemini).
  * Resolves symlinks via realpath when the path exists on disk so symlinked repos share one identity.
  */
 export function normalizeWorkspace(workspacePath) {
