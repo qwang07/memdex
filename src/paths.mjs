@@ -99,9 +99,37 @@ function stripTrailingSlashes(p) {
   return p.replace(/\/+$/, "") || "/";
 }
 
+const GIT_WORKTREE_DIR_RE = /^(.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/;
+// Worktree folders that tools keep inside the repository. The path alone identifies them after removal.
+const NESTED_WORKTREE_RE = /^(.+?)\/(?:\.claude\/worktrees|\.worktrees)\/[^/]+(?=\/|$)/;
+
+/**
+ * Map a path inside a linked Git worktree to the same path in the main repository, so sessions in a
+ * worktree share the project's notes and Dream scope. Submodules and separate clones stay unchanged.
+ */
+function resolveWorktreeToMain(dirPath) {
+  const nested = NESTED_WORKTREE_RE.exec(dirPath);
+  for (let current = dirPath; ; current = path.dirname(current)) {
+    // Above a nested worktree folder, the next `.git` belongs to the main repository.
+    if (nested && current.length < nested[0].length) break;
+    const gitPath = path.join(current, ".git");
+    const stat = fs.statSync(gitPath, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile()) return dirPath;
+      const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(gitPath, "utf8"))?.[1];
+      const main = gitDir && GIT_WORKTREE_DIR_RE.exec(path.resolve(current, gitDir))?.[1];
+      return main ? path.join(main, path.relative(current, dirPath)) : dirPath;
+    }
+    if (path.dirname(current) === current) break;
+  }
+  if (!nested || nested[1] === expandHome("~")) return dirPath;
+  return nested[1] + dirPath.slice(nested[0].length);
+}
+
 /**
  * Normalize a workspace path consistently across tools (Antigravity, Claude Code, Codex, Gemini).
- * Resolves symlinks via realpath when the path exists on disk so symlinked repos share one identity.
+ * Resolves symlinks via realpath when the path exists on disk so symlinked repos share one identity,
+ * and maps linked Git worktrees to their main repository.
  */
 export function normalizeWorkspace(workspacePath) {
   if (!workspacePath || typeof workspacePath !== "string") {
@@ -128,6 +156,11 @@ export function normalizeWorkspace(workspacePath) {
   } catch {
     // Keep path.resolve fallback if unreadable or permission-denied.
   }
+  try {
+    resolved = resolveWorktreeToMain(resolved);
+  } catch {
+    // Keep the worktree path if its Git metadata is unreadable.
+  }
 
   return stripTrailingSlashes(resolved);
 }
@@ -146,7 +179,11 @@ export function workspaceToSlug(workspacePath) {
   if (!canonical || canonical === DEFAULT_WORKSPACE) {
     return GLOBAL_SLUG;
   }
+  return canonicalPathToSlug(canonical);
+}
 
+/** Slug of an already canonical path, without resolving it again. */
+export function canonicalPathToSlug(canonical) {
   const base = WINDOWS_ABS_RE.test(canonical)
     ? path.win32.basename(canonical)
     : path.posix.basename(canonical);

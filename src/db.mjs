@@ -19,7 +19,7 @@ import {
 } from "./paths.mjs";
 import { PRIVATE_MARKER, redactSecrets } from "./redact.mjs";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 export const DEFAULT_SOURCE = "antigravity";
 export const STALE_WARNING_DAYS = 14;
 export const STALE_STRONG_WARNING_DAYS = 30;
@@ -130,11 +130,15 @@ function migrateConversationsToV3(db, prevVersion) {
       "UPDATE conversations SET file_mtime = 0 WHERE id = ?"
     );
 
+    const resolvedWorkspaces = new Map();
     db.exec("BEGIN");
     try {
       for (const row of rows) {
-        const canonical = normalizeWorkspace(row.workspace);
-        const slug = workspaceToSlug(canonical);
+        if (!resolvedWorkspaces.has(row.workspace)) {
+          const workspace = normalizeWorkspace(row.workspace);
+          resolvedWorkspaces.set(row.workspace, [workspace, workspaceToSlug(workspace)]);
+        }
+        const [canonical, slug] = resolvedWorkspaces.get(row.workspace);
         if (canonical !== row.workspace || slug !== row.workspace_slug) {
           updateWs.run(canonical, slug, row.id);
         }
@@ -153,8 +157,9 @@ function migrateConversationsToV3(db, prevVersion) {
 }
 
 /**
- * One-time v5 upgrade: apply the L3 privacy filters to conversations stored before they existed.
+ * One-time v5 and v7 upgrades: apply the current L3 privacy filters to conversations stored before them.
  * Removes conversations marked private and redacts secrets in place; FTS triggers keep the index in sync.
+ * Erases the old text from the database file too, instead of leaving it in free pages and index segments.
  */
 export function redactStoredConversations(db) {
   const findPrivate = db.prepare(
@@ -165,6 +170,7 @@ export function redactStoredConversations(db) {
   const deleteConversation = db.prepare("DELETE FROM conversations WHERE id = ?");
   const updateContent = db.prepare("UPDATE messages SET content = ? WHERE id = ?");
 
+  db.exec("PRAGMA secure_delete = ON");
   db.exec("BEGIN IMMEDIATE");
   try {
     const privateIds = findPrivate.all(PRIVATE_MARKER.replace(/[\\%_]/g, "\\$&") + "%").map((row) => row.id);
@@ -181,6 +187,9 @@ export function redactStoredConversations(db) {
     for (const [content, id] of changed) {
       updateContent.run(content, id);
       redactedMessages += 1;
+    }
+    if (privateIds.length > 0 || redactedMessages > 0) {
+      db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('optimize')");
     }
     db.exec("COMMIT");
     return { privateConversations: privateIds.length, redactedMessages };
@@ -362,7 +371,7 @@ export function initDb(dbPath = null, { legacyDbPath = null, autoMigrate = true 
   `);
 
   migrateConversationsToV3(db, prevVersion);
-  if (prevVersion > 0 && prevVersion < 5) redactStoredConversations(db);
+  if (prevVersion > 0 && prevVersion < 7) redactStoredConversations(db);
   migrateConversationsToV6(db, prevVersion);
 
   db.exec(`

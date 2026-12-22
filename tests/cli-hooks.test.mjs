@@ -158,6 +158,7 @@ async function verifyMcpEntrypoint(args, env) {
         "get_dream_candidates",
         "mark_dreamed",
         "list_memory_notes",
+        "get_dream_overview",
       ])
     );
 

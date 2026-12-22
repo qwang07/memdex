@@ -6,8 +6,9 @@ Dream includes spawned sub-sessions by default. A sub-session is a conversation 
 
 ## Tools
 
-Call both tools through `memdex mcp` over local stdio. Each response contains a JSON object in its text content.
+Call these tools through `memdex mcp` over local stdio. Each response contains a JSON object in its text content.
 
+- `get_dream_overview` takes no arguments. It returns `total_pending` and `scopes`, newest activity first. Each scope has its `workspace` (empty for global), `pending_conversations`, `pending_messages`, `subsessions`, `oldest_updated`, and `newest_updated`. Use it to plan a run across projects and to report what is left.
 - `get_dream_candidates` takes an optional absolute `workspace` or unique `project` selector (absolute path, full slug, or unique directory name), an optional exact `source`, `limit` from 1 to 20 (default 5), `max_messages` from 1 to 50 (default 20) per candidate, and `include_subsessions` (default `true`; `false` skips sub-sessions). Omit `workspace` and `project` for global conversations. The response returns the canonical `workspace`, `total_pending`, `hidden_subsessions` (pending sub-sessions skipped by `include_subsessions: false`, otherwise `0`), and newest-first `candidates`, each with a contiguous window of unreviewed messages and its receipt.
 - `mark_dreamed` takes the same `workspace` or `project` and up to 20 receipts. Submit the returned receipt unchanged. Results are `marked`, `already_marked`, `stale`, or `not_found`. A stale receipt requires a fresh read. A workspace mismatch returns the same result as a missing conversation.
 
@@ -23,7 +24,7 @@ A note review cleans up existing L2 notes in one scope. It reads no L3 windows a
 - Each entry carries `id`, `type`, `name`, `description`, `updated`, `age_days`, `stale`, `source_count`, and `in_index`. `stale` is true at 14 days or older. `in_index` is false when the line, byte, or scope budget hides the note from the SessionStart index for that scope.
 - The top level carries `total`, `hidden`, and `stale` counts.
 
-The review writes through `upsert_memory` and `delete_memory`. Both rebuild `MEMORY.md`. Re-saving a confirmed note through `upsert_memory` sets `updated` to the current time and resets its age.
+The review writes through `upsert_memory` and `delete_memory`. Both rebuild `MEMORY.md`. `delete_memory` first copies the note to `<notes>/.trash/<time>/<scope>/<slug>.md` and returns that path. Sync, search, and indexes never read `.trash`. To restore a note, move the file back to its scope folder and run `memdex sync` or `sync_memory_now`. Memdex never empties `.trash`; remove old backups by hand. Re-saving a confirmed note through `upsert_memory` sets `updated` to the current time and resets its age.
 
 For a handled `upsert_memory` publication error, Memdex restores any already replaced Markdown files and rolls back the SQLite note and search index. Fix the underlying write error and retry the same scope and slug. Check the note and `MEMORY.md` after restarting the local MCP server before acknowledging the source window.
 

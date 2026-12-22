@@ -145,6 +145,23 @@ export function getDreamCandidates(
   }
 }
 
+/**
+ * Count unreviewed conversations in every scope, most recently updated scope first.
+ * This is the only complete view of pending work: candidates and recent lists cover one scope or a capped list.
+ */
+export function getDreamOverview(db) {
+  const scopes = db.prepare(
+    "SELECT workspace, COUNT(*) AS pending_conversations, " +
+    "SUM(message_count - CASE WHEN TRIM(COALESCE(dreamed_at, '')) = '' THEN 0 ELSE COALESCE(dreamed_msg_count, 0) END) AS pending_messages, " +
+    "SUM(COALESCE(is_subsession, 0)) AS subsessions, MIN(last_updated) AS oldest_updated, MAX(last_updated) AS newest_updated " +
+    "FROM conversations WHERE " + PENDING_DREAM_SQL + " GROUP BY workspace ORDER BY newest_updated DESC, workspace ASC"
+  ).all().map((row) => ({ ...row, workspace: row.workspace === DEFAULT_WORKSPACE ? "" : row.workspace }));
+  return {
+    total_pending: scopes.reduce((sum, scope) => sum + scope.pending_conversations, 0),
+    scopes,
+  };
+}
+
 function validateReceipt(receipt) {
   const { conversation_id: id, from_message_count: start, through_message_count: end, snapshot_hash: hash } = receipt ?? {};
   if (typeof id !== "string" || !id.trim() || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||

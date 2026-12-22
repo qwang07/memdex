@@ -17,6 +17,7 @@ const FAKE = {
   slack: "xoxb-" + "1234567890-abcdef",
   stripe: "sk_live_" + "a1B2c3D4e5F6g7H8",
   jwt: "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + "c2lnbmF0dXJlLXZhbHVl",
+  wecom: "aB3_".repeat(10) + "xY9",
   // A checksum-valid synthetic Chinese ID number and a Luhn-valid test card number.
   idNumber: "11010519491231002X",
   card: "4111 1111 1111 1111",
@@ -37,6 +38,8 @@ test("redacts credentials, tokens, keys, ID numbers, and card numbers", () => {
     ["PASSWORD=hunter2hunter2", "PASSWORD=[REDACTED:secret]"],
     ['"api_key": "abc123def456"', '"api_key": "[REDACTED:secret]"'],
     ["数据库密码：Abc12345", "数据库密码：[REDACTED:secret]"],
+    ["DB_PASSWORD=hunter2hunter2 corpsecret=abc123def456", "DB_PASSWORD=[REDACTED:secret] corpsecret=[REDACTED:secret]"],
+    [`财务系统-测试：1000034，${FAKE.wecom}`, "财务系统-测试：1000034，[REDACTED:secret]"],
     [`身份证 ${FAKE.idNumber} 已登记`, "身份证 [REDACTED:id_number] 已登记"],
     [`卡号 ${FAKE.card}`, "卡号 [REDACTED:card_number]"],
     [`key:\n${FAKE.pem}\ndone`, "key:\n[REDACTED:private_key]\ndone"],
@@ -56,6 +59,10 @@ test("leaves ordinary code, identifiers, and prose unchanged", () => {
     "order 4111111111111112",
     "sed -E 's#postgresql://([^:]+):([^@]+)@#x#'",
     "postgresql://localhost:5432/app",
+    // Approval template IDs, document IDs, and key fingerprints are not secrets.
+    "模版 " + "aB3x".repeat(10),
+    "docid " + "aB3x".repeat(11),
+    "ssh-ed25519 SHA256:" + "aB3x".repeat(10) + "xY9",
   ];
   for (const text of untouched) assert.equal(redactSecrets(text), text, text);
 });
