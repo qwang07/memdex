@@ -14,6 +14,7 @@ import path from "node:path";
 import { computeStaleness } from "./db.mjs";
 import {
   appendProjectScope,
+  canonicalPathToSlug,
   DEFAULT_WORKSPACE,
   GLOBAL_SLUG,
   normalizeWorkspace,
@@ -843,8 +844,9 @@ export function readMemory(db, id, { notesDir = null, now = new Date() } = {}) {
 
 /**
  * Delete a distilled L2 memory note from both disk and SQLite, and rebuild its scope MEMORY.md.
+ * Keeps the last version under `<notesDir>/.trash/`, which sync, search, and indexes never read.
  */
-export function deleteMemory(db, id, { notesDir = null } = {}) {
+export function deleteMemory(db, id, { notesDir = null, now = new Date() } = {}) {
   const parsedId = parseNoteId(id);
   if (!parsedId) {
     return { deleted: false, id: String(id || ""), reason: "invalid-id", index: null };
@@ -854,8 +856,15 @@ export function deleteMemory(db, id, { notesDir = null } = {}) {
   const diskPath =
     existing?.file_path || getNoteFilePath(notesDir, parsedId.scope, parsedId.workspaceSlug, parsedId.slug);
 
+  // Write the backup first: if it fails, nothing is deleted.
   let existed = Boolean(existing);
+  let backupPath = null;
   if (fs.existsSync(diskPath)) {
+    const stamp = now.toISOString().replace(/[:.]/g, "-");
+    const scopeDir = path.relative(resolveNotesDir(notesDir), getScopeDir(notesDir, parsedId.scope, parsedId.workspaceSlug));
+    backupPath = path.join(resolveNotesDir(notesDir), ".trash", stamp, scopeDir, `${parsedId.slug}.md`);
+    fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+    fs.copyFileSync(diskPath, backupPath);
     fs.rmSync(diskPath, { force: true });
     existed = true;
   }
@@ -871,7 +880,30 @@ export function deleteMemory(db, id, { notesDir = null } = {}) {
     notesDir,
   });
 
-  return { deleted: existed, id: parsedId.id, index };
+  return { deleted: existed, id: parsedId.id, index, backupPath };
+}
+
+/**
+ * Move notes saved under a worktree's own project folder into the main repository's folder.
+ * A name already taken there gets the old folder name as a suffix, so no note is overwritten.
+ */
+function relocateWorktreeNotes(projectsRoot, oldSlug) {
+  const oldDir = path.join(projectsRoot, oldSlug);
+  for (const name of fs.readdirSync(oldDir)) {
+    if (!name.endsWith(".md") || name.toLowerCase() === "memory.md") continue;
+    const oldPath = path.join(oldDir, name);
+    if (!fs.lstatSync(oldPath).isFile()) continue;
+    const saved = parseNoteMarkdown(fs.readFileSync(oldPath, "utf8"))?.frontmatter.workspace;
+    // Only move notes whose folder was named after the saved path; leave hand-made layouts alone.
+    if (!saved || canonicalPathToSlug(saved) !== oldSlug) continue;
+    const newSlug = workspaceToSlug(saved);
+    if (newSlug === oldSlug || newSlug === GLOBAL_SLUG) continue;
+    const newDir = path.join(projectsRoot, newSlug);
+    fs.mkdirSync(newDir, { recursive: true });
+    let target = path.join(newDir, name);
+    if (fs.existsSync(target)) target = path.join(newDir, `${name.slice(0, -3).slice(0, 23)}-${oldSlug.slice(0, 40)}.md`);
+    if (!fs.existsSync(target)) fs.renameSync(oldPath, target);
+  }
 }
 
 /**
@@ -949,6 +981,9 @@ export function syncNotesFromDisk(db, { notesDir = null } = {}) {
 
   const projectsRoot = path.join(base, "projects");
   if (fs.existsSync(projectsRoot)) {
+    for (const entry of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) relocateWorktreeNotes(projectsRoot, entry.name);
+    }
     for (const entry of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       scanDir(path.join(projectsRoot, entry.name), "project", entry.name);

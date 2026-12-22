@@ -48,12 +48,18 @@ const RULES = [
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, (_, prefix) => prefix + mark("token")],
   [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@()[\]]+:)[^\s@/()[\]]+@/gi, (_, prefix) => prefix + mark("password") + "@"],
   [
-    /(\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\w*["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{8,})/gi,
+    /((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\w*["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{8,})/gi,
     (match, prefix, value) => (looksSecret(value) ? prefix + mark("secret") : match),
   ],
   [
     /((?:密码|口令|密钥)\s*[:：=]\s*["'“]?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{6,})/g,
     (match, prefix, value) => (looksSecret(value) ? prefix + mark("secret") : match),
+  ],
+  // WeCom app secrets and AES keys are bare 43-character strings, often pasted after only an app name and ID.
+  // Exactly 43 characters keeps longer or shorter IDs (approval templates, documents) and `SHA256:` fingerprints.
+  [
+    /(?<![A-Za-z0-9_\-/.+=]|SHA256:)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_\-/.+=])/g,
+    (match) => (looksSecret(match) && /[a-z]/.test(match) && /[A-Z]/.test(match) ? mark("secret") : match),
   ],
   [
     /(?<![\dA-Za-z])[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])/g,

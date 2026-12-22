@@ -5,7 +5,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { getDreamCandidates, listScopeNotes, markDreamed, MAX_DREAM_CANDIDATES, MAX_DREAM_MESSAGES } from "./dream.mjs";
+import { getDreamCandidates, getDreamOverview, listScopeNotes, markDreamed, MAX_DREAM_CANDIDATES, MAX_DREAM_MESSAGES } from "./dream.mjs";
 import {
   countHiddenSubsessions,
   deleteMemory,
@@ -178,7 +178,7 @@ export function createMcpServer() {
 
   server.tool(
     "delete_memory",
-    "Delete an obsolete or contradicted L2 memory note from disk and SQLite, and rebuild its scope's MEMORY.md index.",
+    "Delete an obsolete or contradicted L2 memory note from disk and SQLite, and rebuild its scope's MEMORY.md index. The result gives the path of a backup copy; to restore the note, move that file back and call sync_memory_now.",
     {
       id: z.string().min(1).describe("Canonical note ID to delete (e.g. `global/<slug>` or `projects/<wsSlug>/<slug>`)."),
     },
@@ -199,7 +199,8 @@ export function createMcpServer() {
         result.index && result.index.totalNotes > 0
           ? `Index rebuilt: ${result.index.indexPath} (${result.index.lineCount} lines, ${result.index.totalNotes} note(s)).`
           : "Scope is now empty; MEMORY.md removed.";
-      return { content: [{ type: "text", text: `Deleted L2 memory note \`${result.id}\`.\n${idxInfo}` }] };
+      const backupInfo = result.backupPath ? `\nBackup: ${result.backupPath}` : "";
+      return { content: [{ type: "text", text: `Deleted L2 memory note \`${result.id}\`.\n${idxInfo}${backupInfo}` }] };
     }
   );
 
@@ -448,6 +449,20 @@ export function createMcpServer() {
     .optional()
     .default("")
     .describe("Optional project selector (absolute workspace path, full project slug, or unique project directory name). Alternative to workspace.");
+
+  server.tool(
+    "get_dream_overview",
+    "List every scope that still has unreviewed L3 conversations, with pending counts and the oldest and newest update times. Call it first to plan a Dream run across projects, and again at the end: only this total covers all scopes. An empty `workspace` is the global scope.",
+    {},
+    async () => {
+      const db = initDb();
+      try {
+        return { content: [{ type: "text", text: JSON.stringify(getDreamOverview(db)) }] };
+      } finally {
+        db.close();
+      }
+    }
+  );
 
   server.tool(
     "get_dream_candidates",
