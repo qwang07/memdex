@@ -114,6 +114,23 @@ function stripTrailingSlashes(p) {
   if (p === "/") return "/";
   return p.replace(/\/+$/, "") || "/";
 }
+function resolveWorktreeToMain(dirPath) {
+  const nested = NESTED_WORKTREE_RE.exec(dirPath);
+  for (let current = dirPath; ; current = path.dirname(current)) {
+    if (nested && current.length < nested[0].length) break;
+    const gitPath = path.join(current, ".git");
+    const stat = fs.statSync(gitPath, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile()) return dirPath;
+      const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(gitPath, "utf8"))?.[1];
+      const main2 = gitDir && GIT_WORKTREE_DIR_RE.exec(path.resolve(current, gitDir))?.[1];
+      return main2 ? path.join(main2, path.relative(current, dirPath)) : dirPath;
+    }
+    if (path.dirname(current) === current) break;
+  }
+  if (!nested || nested[1] === expandHome("~")) return dirPath;
+  return nested[1] + dirPath.slice(nested[0].length);
+}
 function normalizeWorkspace(workspacePath) {
   if (!workspacePath || typeof workspacePath !== "string") {
     return DEFAULT_WORKSPACE;
@@ -136,6 +153,10 @@ function normalizeWorkspace(workspacePath) {
     }
   } catch {
   }
+  try {
+    resolved = resolveWorktreeToMain(resolved);
+  } catch {
+  }
   return stripTrailingSlashes(resolved);
 }
 function disablesAutomaticAntigravityMemory(workspacePath) {
@@ -147,6 +168,9 @@ function workspaceToSlug(workspacePath) {
   if (!canonical || canonical === DEFAULT_WORKSPACE) {
     return GLOBAL_SLUG;
   }
+  return canonicalPathToSlug(canonical);
+}
+function canonicalPathToSlug(canonical) {
   const base = WINDOWS_ABS_RE.test(canonical) ? path.win32.basename(canonical) : path.posix.basename(canonical);
   const safeBase = base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project";
   const hashInput = WINDOWS_ABS_RE.test(canonical) ? canonical.toLowerCase() : canonical;
@@ -254,7 +278,7 @@ function migrateLegacyDbIfNeeded(targetDbPath, legacyDbPath = LEGACY_DB_PATH) {
     return { migrated: true, method: "file-copy", from: resolvedLegacy, to: resolvedTarget };
   }
 }
-var requireBuiltin, sqliteModule, __filename, __dirname, PLUGIN_ROOT, LEGACY_DB_PATH, DEFAULT_WORKSPACE, GLOBAL_SLUG, WINDOWS_ABS_RE;
+var requireBuiltin, sqliteModule, __filename, __dirname, PLUGIN_ROOT, LEGACY_DB_PATH, DEFAULT_WORKSPACE, GLOBAL_SLUG, WINDOWS_ABS_RE, GIT_WORKTREE_DIR_RE, NESTED_WORKTREE_RE;
 var init_paths = __esm({
   "src/paths.mjs"() {
     requireBuiltin = createRequire(import.meta.url);
@@ -266,6 +290,8 @@ var init_paths = __esm({
     DEFAULT_WORKSPACE = "Global / No Workspace";
     GLOBAL_SLUG = "global";
     WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
+    GIT_WORKTREE_DIR_RE = /^(.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/;
+    NESTED_WORKTREE_RE = /^(.+?)\/(?:\.claude\/worktrees|\.worktrees)\/[^/]+(?=\/|$)/;
   }
 });
 
@@ -318,12 +344,18 @@ var init_redact = __esm({
       [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, (_, prefix) => prefix + mark("token")],
       [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@()[\]]+:)[^\s@/()[\]]+@/gi, (_, prefix) => prefix + mark("password") + "@"],
       [
-        /(\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\w*["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{8,})/gi,
+        /((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\w*["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{8,})/gi,
         (match, prefix, value) => looksSecret(value) ? prefix + mark("secret") : match
       ],
       [
         /((?:密码|口令|密钥)\s*[:：=]\s*["'“]?)([A-Za-z0-9_\-+/=!@#$%^&*.~]{6,})/g,
         (match, prefix, value) => looksSecret(value) ? prefix + mark("secret") : match
+      ],
+      // WeCom app secrets and AES keys are bare 43-character strings, often pasted after only an app name and ID.
+      // Exactly 43 characters keeps longer or shorter IDs (approval templates, documents) and `SHA256:` fingerprints.
+      [
+        /(?<![A-Za-z0-9_\-/.+=]|SHA256:)[A-Za-z0-9_-]{43}(?![A-Za-z0-9_\-/.+=])/g,
+        (match) => looksSecret(match) && /[a-z]/.test(match) && /[A-Z]/.test(match) ? mark("secret") : match
       ],
       [
         /(?<![\dA-Za-z])[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])/g,
@@ -414,11 +446,15 @@ function migrateConversationsToV3(db, prevVersion) {
     const resetGlobalMtime = db.prepare(
       "UPDATE conversations SET file_mtime = 0 WHERE id = ?"
     );
+    const resolvedWorkspaces = /* @__PURE__ */ new Map();
     db.exec("BEGIN");
     try {
       for (const row of rows) {
-        const canonical = normalizeWorkspace(row.workspace);
-        const slug = workspaceToSlug(canonical);
+        if (!resolvedWorkspaces.has(row.workspace)) {
+          const workspace = normalizeWorkspace(row.workspace);
+          resolvedWorkspaces.set(row.workspace, [workspace, workspaceToSlug(workspace)]);
+        }
+        const [canonical, slug] = resolvedWorkspaces.get(row.workspace);
         if (canonical !== row.workspace || slug !== row.workspace_slug) {
           updateWs.run(canonical, slug, row.id);
         }
@@ -440,6 +476,7 @@ function redactStoredConversations(db) {
   const deleteMessages = db.prepare("DELETE FROM messages WHERE conversation_id = ?");
   const deleteConversation = db.prepare("DELETE FROM conversations WHERE id = ?");
   const updateContent = db.prepare("UPDATE messages SET content = ? WHERE id = ?");
+  db.exec("PRAGMA secure_delete = ON");
   db.exec("BEGIN IMMEDIATE");
   try {
     const privateIds = findPrivate.all(PRIVATE_MARKER.replace(/[\\%_]/g, "\\$&") + "%").map((row) => row.id);
@@ -456,6 +493,9 @@ function redactStoredConversations(db) {
     for (const [content, id] of changed) {
       updateContent.run(content, id);
       redactedMessages += 1;
+    }
+    if (privateIds.length > 0 || redactedMessages > 0) {
+      db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('optimize')");
     }
     db.exec("COMMIT");
     return { privateConversations: privateIds.length, redactedMessages };
@@ -618,7 +658,7 @@ function initDb(dbPath = null, { legacyDbPath = null, autoMigrate = true } = {})
     END;
   `);
   migrateConversationsToV3(db, prevVersion);
-  if (prevVersion > 0 && prevVersion < 5) redactStoredConversations(db);
+  if (prevVersion > 0 && prevVersion < 7) redactStoredConversations(db);
   migrateConversationsToV6(db, prevVersion);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_conversations_source
@@ -638,7 +678,7 @@ var init_db = __esm({
   "src/db.mjs"() {
     init_paths();
     init_redact();
-    SCHEMA_VERSION = 6;
+    SCHEMA_VERSION = 7;
     DEFAULT_SOURCE = "antigravity";
     STALE_WARNING_DAYS = 14;
     STALE_STRONG_WARNING_DAYS = 30;
@@ -1851,7 +1891,7 @@ function readMemory(db, id, { notesDir = null, now = /* @__PURE__ */ new Date() 
     ...computeStaleness(updated, { now })
   };
 }
-function deleteMemory(db, id, { notesDir = null } = {}) {
+function deleteMemory(db, id, { notesDir = null, now = /* @__PURE__ */ new Date() } = {}) {
   const parsedId = parseNoteId(id);
   if (!parsedId) {
     return { deleted: false, id: String(id || ""), reason: "invalid-id", index: null };
@@ -1859,7 +1899,13 @@ function deleteMemory(db, id, { notesDir = null } = {}) {
   const existing = db.prepare("SELECT id, scope, workspace, workspace_slug, file_path FROM notes WHERE id = ?").get(parsedId.id);
   const diskPath = existing?.file_path || getNoteFilePath(notesDir, parsedId.scope, parsedId.workspaceSlug, parsedId.slug);
   let existed = Boolean(existing);
+  let backupPath = null;
   if (fs5.existsSync(diskPath)) {
+    const stamp = now.toISOString().replace(/[:.]/g, "-");
+    const scopeDir = path9.relative(resolveNotesDir(notesDir), getScopeDir(notesDir, parsedId.scope, parsedId.workspaceSlug));
+    backupPath = path9.join(resolveNotesDir(notesDir), ".trash", stamp, scopeDir, `${parsedId.slug}.md`);
+    fs5.mkdirSync(path9.dirname(backupPath), { recursive: true });
+    fs5.copyFileSync(diskPath, backupPath);
     fs5.rmSync(diskPath, { force: true });
     existed = true;
   }
@@ -1872,7 +1918,24 @@ function deleteMemory(db, id, { notesDir = null } = {}) {
     workspaceSlug: parsedId.workspaceSlug,
     notesDir
   });
-  return { deleted: existed, id: parsedId.id, index };
+  return { deleted: existed, id: parsedId.id, index, backupPath };
+}
+function relocateWorktreeNotes(projectsRoot, oldSlug) {
+  const oldDir = path9.join(projectsRoot, oldSlug);
+  for (const name of fs5.readdirSync(oldDir)) {
+    if (!name.endsWith(".md") || name.toLowerCase() === "memory.md") continue;
+    const oldPath = path9.join(oldDir, name);
+    if (!fs5.lstatSync(oldPath).isFile()) continue;
+    const saved = parseNoteMarkdown(fs5.readFileSync(oldPath, "utf8"))?.frontmatter.workspace;
+    if (!saved || canonicalPathToSlug(saved) !== oldSlug) continue;
+    const newSlug = workspaceToSlug(saved);
+    if (newSlug === oldSlug || newSlug === GLOBAL_SLUG) continue;
+    const newDir = path9.join(projectsRoot, newSlug);
+    fs5.mkdirSync(newDir, { recursive: true });
+    let target = path9.join(newDir, name);
+    if (fs5.existsSync(target)) target = path9.join(newDir, `${name.slice(0, -3).slice(0, 23)}-${oldSlug.slice(0, 40)}.md`);
+    if (!fs5.existsSync(target)) fs5.renameSync(oldPath, target);
+  }
 }
 function syncNotesFromDisk(db, { notesDir = null } = {}) {
   const base = resolveNotesDir(notesDir);
@@ -1937,6 +2000,9 @@ function syncNotesFromDisk(db, { notesDir = null } = {}) {
   scanDir(path9.join(base, "global"), "global", GLOBAL_SLUG);
   const projectsRoot = path9.join(base, "projects");
   if (fs5.existsSync(projectsRoot)) {
+    for (const entry of fs5.readdirSync(projectsRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) relocateWorktreeNotes(projectsRoot, entry.name);
+    }
     for (const entry of fs5.readdirSync(projectsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       scanDir(path9.join(projectsRoot, entry.name), "project", entry.name);
@@ -3220,6 +3286,15 @@ function getDreamCandidates(db, { workspace = "", project = "", source = "", lim
     db.exec("ROLLBACK");
     throw error2;
   }
+}
+function getDreamOverview(db) {
+  const scopes = db.prepare(
+    "SELECT workspace, COUNT(*) AS pending_conversations, SUM(message_count - CASE WHEN TRIM(COALESCE(dreamed_at, '')) = '' THEN 0 ELSE COALESCE(dreamed_msg_count, 0) END) AS pending_messages, SUM(COALESCE(is_subsession, 0)) AS subsessions, MIN(last_updated) AS oldest_updated, MAX(last_updated) AS newest_updated FROM conversations WHERE " + PENDING_DREAM_SQL + " GROUP BY workspace ORDER BY newest_updated DESC, workspace ASC"
+  ).all().map((row) => ({ ...row, workspace: row.workspace === DEFAULT_WORKSPACE ? "" : row.workspace }));
+  return {
+    total_pending: scopes.reduce((sum, scope) => sum + scope.pending_conversations, 0),
+    scopes
+  };
 }
 function validateReceipt(receipt) {
   const { conversation_id: id, from_message_count: start, through_message_count: end, snapshot_hash: hash } = receipt ?? {};
@@ -25584,6 +25659,121 @@ var init_stdio2 = __esm({
   }
 });
 
+// src/progress.mjs
+import os3 from "node:os";
+function personText(content) {
+  const text = content.trim();
+  const wrapped = HUMAN_MESSAGE.exec(text)?.[1].trim();
+  if (wrapped) return wrapped;
+  return HOST_EVENT.test(text) ? "" : text;
+}
+function shorten(text, max) {
+  if (text.length <= max) return text;
+  const tail = Math.floor(max / 3);
+  return `${text.slice(0, max - tail)}
+...[${text.length - max} characters omitted]...
+${text.slice(-tail)}`;
+}
+function describeConversation(messages, replyChars) {
+  let request = "";
+  let reply = null;
+  let hitLimit = false;
+  let unanswered = false;
+  for (const { role, content, timestamp } of messages) {
+    if (role === "USER") {
+      const text = personText(content);
+      if (!text) continue;
+      request = text;
+      unanswered = true;
+    } else if (content.length < 300 && USAGE_LIMIT.test(content.trim())) {
+      hitLimit = true;
+    } else {
+      reply = { text: content.trim(), timestamp };
+      unanswered = false;
+      hitLimit = false;
+    }
+  }
+  return {
+    lastRequest: shorten(request, REQUEST_CHARS),
+    lastReply: reply ? shorten(reply.text, replyChars) : "",
+    lastReplyAt: reply?.timestamp ?? null,
+    unanswered,
+    hitLimit
+  };
+}
+function getProjectProgress(db, { project = "", perSource = 2, excludeConversationId = "", now = /* @__PURE__ */ new Date() } = {}) {
+  const scope = resolveProjectScope(db, project);
+  if (scope === null) return null;
+  const workspace = scope.workspace ?? DEFAULT_WORKSPACE;
+  const withChildren = ![DEFAULT_WORKSPACE, "/", normalizeWorkspace(os3.homedir())].includes(workspace);
+  const prefix = `${workspace}/`;
+  const rows = db.prepare(`
+    SELECT c.id, c.source, c.workspace, c.last_updated, c.message_count, COALESCE(c.is_subsession, 0) AS is_subsession,
+           (SELECT substr(ltrim(m.content, ' ' || char(9, 10, 13)), 1, 200) FROM messages m
+            WHERE m.conversation_id = c.id AND m.role = 'USER'
+            ORDER BY m.step_index ASC, m.id ASC LIMIT 1) AS opening
+    FROM conversations c
+    WHERE (c.workspace = ? OR (? = 1 AND substr(c.workspace, 1, length(?)) = ?)) AND c.message_count > 0 AND c.id <> ?
+    ORDER BY c.last_updated DESC, c.id ASC
+  `).all(workspace, withChildren ? 1 : 0, prefix, prefix, excludeConversationId);
+  const counts = /* @__PURE__ */ new Map();
+  const selected = [];
+  let oldestUseful = null;
+  for (const row of rows) {
+    if (!row.opening || AUTOMATED_PROMPT.test(row.opening)) continue;
+    const updatedMs = Date.parse(row.last_updated);
+    oldestUseful ??= updatedMs - STALE_WARNING_DAYS * 864e5;
+    if (updatedMs < oldestUseful) break;
+    const source = row.source || DEFAULT_SOURCE;
+    const count = counts.get(source) ?? { settled: 0, active: 0 };
+    counts.set(source, count);
+    const ageMs = now.getTime() - updatedMs;
+    const possiblyActive = ageMs <= ACTIVE_MINUTES * 6e4;
+    if (possiblyActive ? count.active >= MAX_ACTIVE_PER_SOURCE : count.settled >= perSource) continue;
+    count[possiblyActive ? "active" : "settled"] += 1;
+    selected.push({ row, source, possiblyActive });
+  }
+  const readMessages = db.prepare(
+    "SELECT role, content, timestamp FROM messages WHERE conversation_id = ? ORDER BY step_index ASC, id ASC"
+  );
+  const newest = selected.find((item) => !item.possiblyActive) ?? selected[0];
+  const conversations = selected.map((item) => ({
+    conversationId: item.row.id,
+    source: item.source,
+    workspace: item.row.workspace,
+    lastUpdated: item.row.last_updated,
+    ageLabel: computeStaleness(item.row.last_updated, { now }).ageLabel,
+    messageCount: item.row.message_count,
+    isSubsession: Boolean(item.row.is_subsession),
+    possiblyActive: item.possiblyActive,
+    ...describeConversation(
+      readMessages.all(item.row.id),
+      item === newest || item.possiblyActive ? NEWEST_REPLY_CHARS : OTHER_REPLY_CHARS
+    )
+  }));
+  const notes = db.prepare(
+    "SELECT id, name, updated FROM notes WHERE scope = 'project' AND workspace = ? ORDER BY updated DESC, id ASC LIMIT 3"
+  ).all(workspace).map((row) => ({ ...row }));
+  return { workspace: workspace === DEFAULT_WORKSPACE ? "" : workspace, conversations, notes };
+}
+var MAX_PROGRESS_PER_SOURCE, ACTIVE_MINUTES, MAX_ACTIVE_PER_SOURCE, NEWEST_REPLY_CHARS, OTHER_REPLY_CHARS, REQUEST_CHARS, AUTOMATED_PROMPT, HUMAN_MESSAGE, HOST_EVENT, USAGE_LIMIT;
+var init_progress = __esm({
+  "src/progress.mjs"() {
+    init_db();
+    init_paths();
+    MAX_PROGRESS_PER_SOURCE = 5;
+    ACTIVE_MINUTES = 10;
+    MAX_ACTIVE_PER_SOURCE = 2;
+    NEWEST_REPLY_CHARS = 4e3;
+    OTHER_REPLY_CHARS = 1200;
+    REQUEST_CHARS = 600;
+    AUTOMATED_PROMPT = /^(?:<scheduled-task\b|The following is the Codex agent history\b|Review this change for security vulnerabilities\b|You previously flagged these candidate vulnerabilities\b)/;
+    HUMAN_MESSAGE = /<message\b(?=[^>]*\btrigger="true")(?=[^>]*\bfrom="human")[^>]*>([\s\S]*?)<\/message>/;
+    HOST_EVENT = /^(?:<(?:wake|relay|coordinator-relay|task-notification|side-sessions-event|system-reminder)\b|\[auto-continue\])/;
+    USAGE_LIMIT = /^.{0,40}\b(?:hit|reached) your\b.{0,40}\blimit\b/i;
+  }
+});
+
 // src/mcp.mjs
 var mcp_exports = {};
 __export(mcp_exports, {
@@ -25593,7 +25783,7 @@ __export(mcp_exports, {
 function createMcpServer() {
   const server = new McpServer({
     name: "memdex",
-    version: "0.3.0"
+    version: "0.4.0"
   });
   server.tool(
     "get_memory_index",
@@ -25710,7 +25900,7 @@ ${note.content}`;
   );
   server.tool(
     "delete_memory",
-    "Delete an obsolete or contradicted L2 memory note from disk and SQLite, and rebuild its scope's MEMORY.md index.",
+    "Delete an obsolete or contradicted L2 memory note from disk and SQLite, and rebuild its scope's MEMORY.md index. The result gives the path of a backup copy; to restore the note, move that file back and call sync_memory_now.",
     {
       id: external_exports.string().min(1).describe("Canonical note ID to delete (e.g. `global/<slug>` or `projects/<wsSlug>/<slug>`).")
     },
@@ -25726,8 +25916,10 @@ ${note.content}`;
         return { content: [{ type: "text", text: `Memory note '${id}' not found (nothing deleted).` }] };
       }
       const idxInfo = result.index && result.index.totalNotes > 0 ? `Index rebuilt: ${result.index.indexPath} (${result.index.lineCount} lines, ${result.index.totalNotes} note(s)).` : "Scope is now empty; MEMORY.md removed.";
+      const backupInfo = result.backupPath ? `
+Backup: ${result.backupPath}` : "";
       return { content: [{ type: "text", text: `Deleted L2 memory note \`${result.id}\`.
-${idxInfo}` }] };
+${idxInfo}${backupInfo}` }] };
     }
   );
   server.tool(
@@ -25928,8 +26120,80 @@ ${text}
       return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
+  server.tool(
+    "get_project_progress",
+    `Show where work in a project stopped in each tool: the last request and last reply of its newest conversations, including sub-folders and worktrees. Call it first when the user wants to continue earlier work or take over from another tool ("\u63A5\u7740\u505A", "\u770B\u770B\u8BB0\u5FC6\u7EE7\u7EED", "\u6700\u65B0\u8FDB\u5C55", "what's next"). It scans local transcripts first, so it is newer than the distilled notes.`,
+    {
+      project: external_exports.string().min(1).describe("Absolute path of the current project (preferred), full project slug, or unique project directory name."),
+      per_source: external_exports.number().int().min(1).max(MAX_PROGRESS_PER_SOURCE).optional().default(2).describe("Conversations to show per tool (default 2)."),
+      exclude_conversation_id: external_exports.string().optional().default("").describe("Current conversation ID, when known.")
+    },
+    async ({ project, per_source, exclude_conversation_id }) => {
+      const db = initDb();
+      let progress;
+      let syncError = "";
+      try {
+        try {
+          syncLocalConversations(db);
+        } catch (err) {
+          syncError = err.message;
+        }
+        progress = getProjectProgress(db, { project, perSource: per_source, excludeConversationId: exclude_conversation_id });
+      } finally {
+        db.close();
+      }
+      const warning = syncError ? `> [Warning] Scanning local transcripts failed, so newer work may be missing: ${syncError}
+
+` : "";
+      if (!progress) {
+        return { content: [{ type: "text", text: `${warning}Project '${project}' did not match a single workspace. Pass its absolute path.` }] };
+      }
+      if (progress.conversations.length === 0) {
+        return { content: [{ type: "text", text: `${warning}No conversations found for '${progress.workspace || project}'.` }] };
+      }
+      const lines = [`${warning}Recent progress in \`${progress.workspace || "global"}\`, newest first. Check the repository before relying on it.
+`];
+      for (const item of progress.conversations) {
+        const status = [
+          item.isSubsession ? "[subsession]" : "",
+          item.possiblyActive ? "[Updated in the last 10 minutes: this session, another open one, or work that just stopped]" : "",
+          item.hitLimit ? "[Stopped by a usage limit]" : "",
+          item.unanswered ? "[Last request has no reply]" : ""
+        ].filter(Boolean).join(" ");
+        lines.push(
+          `## ${item.source} | ${item.lastUpdated} (${item.ageLabel}) ${status}`.trimEnd() + `
+- Conversation ID: \`${item.conversationId}\` (${item.messageCount} msgs)` + (item.workspace === progress.workspace ? "" : `
+- Folder: \`${item.workspace}\``) + `
+
+**Last request:** ${item.lastRequest || "(none from a person)"}
+
+**Last reply${item.unanswered && item.lastReply ? " (before that request)" : ""}:** ${item.lastReply || "(none)"}
+`
+        );
+      }
+      if (progress.notes.length > 0) {
+        lines.push("## Latest project notes\n");
+        for (const note of progress.notes) lines.push(`- \`${note.id}\` (${note.updated}): ${note.name}`);
+      }
+      lines.push("\n_For more, call `get_conversation_detail` with `tail: true`._");
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    }
+  );
   const dreamWorkspace2 = external_exports.string().optional().default("").describe("Absolute workspace path. Omit for global-only scope.");
   const dreamProject = external_exports.string().optional().default("").describe("Optional project selector (absolute workspace path, full project slug, or unique project directory name). Alternative to workspace.");
+  server.tool(
+    "get_dream_overview",
+    "List every scope that still has unreviewed L3 conversations, with pending counts and the oldest and newest update times. Call it first to plan a Dream run across projects, and again at the end: only this total covers all scopes. An empty `workspace` is the global scope.",
+    {},
+    async () => {
+      const db = initDb();
+      try {
+        return { content: [{ type: "text", text: JSON.stringify(getDreamOverview(db)) }] };
+      } finally {
+        db.close();
+      }
+    }
+  );
   server.tool(
     "get_dream_candidates",
     "Get bounded windows of unreviewed L3 messages in one exact scope, ordered newest-first. Includes spawned sub-sessions (such as Claude App project threads) by default; pass include_subsessions=false for main human sessions only. Supports per-project incremental Dream via `project` or `workspace`. Retain each receipt for mark_dreamed.",
@@ -26033,6 +26297,7 @@ var init_mcp2 = __esm({
     init_mcp();
     init_stdio2();
     init_zod();
+    init_progress();
     init_dream();
     init_harness();
   }
