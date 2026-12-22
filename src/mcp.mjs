@@ -5,6 +5,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { getProjectProgress, MAX_PROGRESS_PER_SOURCE } from "./progress.mjs";
 import { getDreamCandidates, getDreamOverview, listScopeNotes, markDreamed, MAX_DREAM_CANDIDATES, MAX_DREAM_MESSAGES } from "./dream.mjs";
 import {
   countHiddenSubsessions,
@@ -439,6 +440,62 @@ export function createMcpServer() {
           `- \`${item.conversationId}\` | [${item.source}]${subTag} ${updated} | \`${item.workspace}\` (${item.messageCount} msgs): ${item.summary}`
         );
       }
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    }
+  );
+
+  server.tool(
+    "get_project_progress",
+    "Show where work in a project stopped in each tool: the last request and last reply of its newest conversations, including sub-folders and worktrees. Call it first when the user wants to continue earlier work or take over from another tool (\"接着做\", \"看看记忆继续\", \"最新进展\", \"what's next\"). It scans local transcripts first, so it is newer than the distilled notes.",
+    {
+      project: z.string().min(1).describe("Absolute path of the current project (preferred), full project slug, or unique project directory name."),
+      per_source: z.number().int().min(1).max(MAX_PROGRESS_PER_SOURCE).optional().default(2).describe("Conversations to show per tool (default 2)."),
+      exclude_conversation_id: z.string().optional().default("").describe("Current conversation ID, when known."),
+    },
+    async ({ project, per_source, exclude_conversation_id }) => {
+      const db = initDb();
+      let progress;
+      let syncError = "";
+      try {
+        try {
+          syncLocalConversations(db);
+        } catch (err) {
+          syncError = err.message;
+        }
+        progress = getProjectProgress(db, { project, perSource: per_source, excludeConversationId: exclude_conversation_id });
+      } finally {
+        db.close();
+      }
+
+      const warning = syncError ? `> [Warning] Scanning local transcripts failed, so newer work may be missing: ${syncError}\n\n` : "";
+      if (!progress) {
+        return { content: [{ type: "text", text: `${warning}Project '${project}' did not match a single workspace. Pass its absolute path.` }] };
+      }
+      if (progress.conversations.length === 0) {
+        return { content: [{ type: "text", text: `${warning}No conversations found for '${progress.workspace || project}'.` }] };
+      }
+
+      const lines = [`${warning}Recent progress in \`${progress.workspace || "global"}\`, newest first. Check the repository before relying on it.\n`];
+      for (const item of progress.conversations) {
+        const status = [
+          item.isSubsession ? "[subsession]" : "",
+          item.possiblyActive ? "[Updated in the last 10 minutes: this session, another open one, or work that just stopped]" : "",
+          item.hitLimit ? "[Stopped by a usage limit]" : "",
+          item.unanswered ? "[Last request has no reply]" : "",
+        ].filter(Boolean).join(" ");
+        lines.push(
+          `## ${item.source} | ${item.lastUpdated} (${item.ageLabel}) ${status}`.trimEnd() +
+            `\n- Conversation ID: \`${item.conversationId}\` (${item.messageCount} msgs)` +
+            (item.workspace === progress.workspace ? "" : `\n- Folder: \`${item.workspace}\``) +
+            `\n\n**Last request:** ${item.lastRequest || "(none from a person)"}` +
+            `\n\n**Last reply${item.unanswered && item.lastReply ? " (before that request)" : ""}:** ${item.lastReply || "(none)"}\n`
+        );
+      }
+      if (progress.notes.length > 0) {
+        lines.push("## Latest project notes\n");
+        for (const note of progress.notes) lines.push(`- \`${note.id}\` (${note.updated}): ${note.name}`);
+      }
+      lines.push("\n_For more, call `get_conversation_detail` with `tail: true`._");
       return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );

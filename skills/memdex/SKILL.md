@@ -1,9 +1,13 @@
 ---
 name: memdex
-description: Recall and save Memdex notes across hosts. Use when the user asks about earlier work, decisions, or preferences that could be in Memdex. Also use right away when the user says to remember something ("记住", "remember", "以后都…") or corrects how you work, so the note is saved during the conversation instead of waiting for Dream.
+description: Recall and save Memdex notes across hosts. Use when the user asks about earlier work, decisions, or preferences that could be in Memdex, or wants to continue work from another tool or session ("看看记忆，接着做", "最新进展"). Also use right away when the user says to remember something ("记住", "remember", "以后都…") or corrects how you work, so the note is saved during the conversation instead of waiting for Dream.
 ---
 
 # Memdex Recall
+
+To continue earlier work or take over from another tool, call `get_project_progress` with the current workspace first. It shows where each tool stopped, which the notes may not cover yet. Then read the related notes and check the repository state (branches, uncommitted changes) before you act. Tell the user which conversation you are continuing from.
+
+For other recall:
 
 1. Use the host's SessionStart index when it is available. For manual recall, call `get_memory_index` with the current workspace to find global and project notes. Read relevant notes with `read_memory`.
 2. Call `search_past_memory` with focused keywords and the requested project or source. Always pass `exclude_conversation_id` when you know the current conversation ID (for example in Antigravity) so Stop-hooked replies from the active session do not crowd out older matches. When `exclude_conversation_id` is omitted, conversations updated within the last 10 minutes are automatically soft-demoted behind older matches; pass `demote_recent_minutes: 0` when specifically checking what another window discussed moments ago. The default search includes L2 notes and L3 conversations. Use the source and age shown in the results to judge whether a claim needs rechecking.
